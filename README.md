@@ -9,6 +9,21 @@ Site concerné : [bricodari.tn](https://bricodari.tn)
 
 ---
 
+## Connexion
+
+La plateforme est **protégée par login**.
+
+1. Ouvrez l’adresse fournie par Navitrends  
+2. Saisissez votre **email** et **mot de passe**  
+3. Selon votre profil :
+   - **Admin** — tout + gestion des utilisateurs  
+   - **Éditeur** — sync, imports, comparaison  
+   - **Lecture seule** — consultation et export  
+
+Utilisez **Déconnexion** en bas du menu pour quitter.
+
+---
+
 ## À quoi sert l’outil ?
 
 En quelques minutes, vous voyez pour chaque produit :

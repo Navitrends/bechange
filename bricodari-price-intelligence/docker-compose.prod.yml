@@ -1,0 +1,23 @@
+# Prod : Postgres + API (pas de ports DB exposés)
+# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.prod up -d
+services:
+  db:
+    restart: unless-stopped
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backups:/backups
+
+  redis:
+    restart: unless-stopped
+
+  api:
+    restart: unless-stopped
+    env_file:
+      - .env.prod
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg2://bricodari:${POSTGRES_PASSWORD:-bricodari}@db:5432/bricodari_prices
+    volumes:
+      - ./uploads:/app/uploads
+      - ./data:/app/data
+      - ./backups:/backups

@@ -1,6 +1,6 @@
 import csv
 import io
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
@@ -8,7 +8,9 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.deps import require_editor
 from app.models import PriceComparison, Product
+from app.models.entities import User
 from app.pricing.comparison import rebuild_comparisons
 
 router = APIRouter()
@@ -18,6 +20,7 @@ class ComparisonOut(BaseModel):
     product_id: int
     sku: Optional[str] = None
     name: str
+    brand: Optional[str] = None
     category: Optional[str] = None
     purchase_price: Optional[float] = None
     sell_price: Optional[float] = None
@@ -35,7 +38,10 @@ class ComparisonOut(BaseModel):
 
 
 @router.post("/rebuild")
-def rebuild(db: Session = Depends(get_db)):
+def rebuild(
+    _: Annotated[User, Depends(require_editor)],
+    db: Session = Depends(get_db),
+):
     return rebuild_comparisons(db, only_with_sku=True)
 
 
@@ -66,6 +72,7 @@ def list_comparisons(
                 product_id=product.id,
                 sku=product.sku,
                 name=product.name,
+                brand=product.brand,
                 category=product.category,
                 purchase_price=comp.purchase_price,
                 sell_price=comp.sell_price,
@@ -92,6 +99,7 @@ def export_csv(db: Session = Depends(get_db)):
         [
             "SKU",
             "Produit",
+            "Marque",
             "Categorie",
             "Prix achat",
             "Prix vente",
@@ -111,6 +119,7 @@ def export_csv(db: Session = Depends(get_db)):
             [
                 r.sku,
                 r.name,
+                r.brand,
                 r.category,
                 r.purchase_price,
                 r.sell_price,

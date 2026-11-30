@@ -63,6 +63,19 @@ def run_woo_sync(max_products: Optional[int] = None, trigger: str = "manual") ->
         _state["last_rows_ok"] = job.rows_ok
         _state["last_rows_total"] = job.rows_total
         _state["last_finished_at"] = datetime.utcnow().isoformat()
+        if job.status in {"failed", "completed_with_errors"}:
+            from app.core.notify import notify_event
+
+            notify_event(
+                "Sync WooCommerce en erreur",
+                job.message or f"Statut {job.status}",
+                level="critical" if job.status == "failed" else "warning",
+                extra={
+                    "job_id": job.id,
+                    "status": job.status,
+                    "trigger": trigger,
+                },
+            )
         return {
             "accepted": True,
             "job_id": job.id,
@@ -74,6 +87,14 @@ def run_woo_sync(max_products: Optional[int] = None, trigger: str = "manual") ->
         _state["last_status"] = "failed"
         _state["last_message"] = str(exc)
         _state["last_finished_at"] = datetime.utcnow().isoformat()
+        from app.core.notify import notify_event
+
+        notify_event(
+            "Sync WooCommerce échouée",
+            str(exc),
+            level="critical",
+            extra={"trigger": trigger},
+        )
         return {"accepted": True, "status": "failed", "message": str(exc)}
     finally:
         db.close()

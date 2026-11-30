@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -5,14 +6,15 @@ from typing import Any, Optional
 import pandas as pd
 from sqlalchemy.orm import Session
 
+from app.imports.preview import read_table, suggest_mapping
 from app.models import (
     Competitor,
     CompetitorPriceObservation,
     CompetitorProduct,
     ImportJob,
     Product,
+    ProductMatch,
 )
-
 
 COLUMN_ALIASES = {
     "sku": ["sku", "ugs", "code", "code_sku", "référence", "reference"],
@@ -22,17 +24,6 @@ COLUMN_ALIASES = {
     "currency": ["devise", "currency"],
     "url": ["url", "lien", "link"],
 }
-
-
-def _normalize_columns(df: pd.DataFrame) -> dict[str, str]:
-    mapping: dict[str, str] = {}
-    cols = {str(c).strip().lower(): c for c in df.columns}
-    for field, aliases in COLUMN_ALIASES.items():
-        for alias in aliases:
-            if alias in cols:
-                mapping[field] = cols[alias]
-                break
-    return mapping
 
 
 def _safe_float(value: Any) -> Optional[float]:
@@ -48,8 +39,11 @@ def _safe_float(value: Any) -> Optional[float]:
 
 
 def import_competitor_file(
-    db: Session, file_path: Path, source_name: Optional[str] = None
-) -> ImportJob:
+    db: Session,
+    file_path: Path,
+    source_name: Optional[str] = None,
+    column_mapping: Optional[dict[str, str]] = None,
+) -> tuple[ImportJob, dict[str, Any]]:
     job = ImportJob(
         job_type="competitor",
         source_name=source_name or file_path.name,
@@ -60,26 +54,55 @@ def import_competitor_file(
     db.commit()
     db.refresh(job)
 
-    try:
-        if file_path.suffix.lower() in {".xlsx", ".xls"}:
-            df = pd.read_excel(file_path)
-        else:
-            df = pd.read_csv(file_path)
+    report: dict[str, Any] = {
+        "mapping": {},
+        "errors": [],
+        "duplicates": [],
+        "rows_ok": 0,
+        "rows_error": 0,
+        "rows_duplicate": 0,
+        "source_path": str(file_path),
+    }
 
-        mapping = _normalize_columns(df)
+    try:
+        df = read_table(file_path)
+        mapping = column_mapping or suggest_mapping(
+            [str(c) for c in df.columns], COLUMN_ALIASES
+        )
+        report["mapping"] = mapping
         required = {"sku", "competitor", "price"}
         if not required.issubset(mapping.keys()):
             raise ValueError(
-                f"Colonnes requises manquantes (SKU, Concurrent, Prix). Trouvé: {list(df.columns)}"
+                f"Il manque SKU, Concurrent ou Prix. Colonnes: {list(df.columns)}"
             )
 
+        seen: set[tuple[str, str]] = set()
         ok = 0
         errors = 0
-        for _, row in df.iterrows():
+        duplicates = 0
+
+        for idx, row in df.iterrows():
+            row_no = int(idx) + 2
             try:
                 sku = str(row[mapping["sku"]]).strip()
                 competitor_name = str(row[mapping["competitor"]]).strip()
                 price = _safe_float(row[mapping["price"]])
+                if not sku or sku in {"nan", "None"} or price is None:
+                    errors += 1
+                    report["errors"].append(
+                        {"row": row_no, "reason": "SKU ou prix manquant"}
+                    )
+                    continue
+
+                key = (sku, competitor_name)
+                if key in seen:
+                    duplicates += 1
+                    report["duplicates"].append(
+                        {"row": row_no, "sku": sku, "competitor": competitor_name}
+                    )
+                else:
+                    seen.add(key)
+
                 name = (
                     str(row[mapping["name"]]).strip()
                     if "name" in mapping
@@ -100,7 +123,8 @@ def import_competitor_file(
                 if not competitor:
                     competitor = Competitor(
                         name=competitor_name,
-                        website_url=url or f"https://{competitor_name.lower().replace(' ', '-')}.tn",
+                        website_url=url
+                        or f"https://{competitor_name.lower().replace(' ', '-')}.tn",
                     )
                     db.add(competitor)
                     db.flush()
@@ -134,10 +158,7 @@ def import_competitor_file(
                     )
                 )
 
-                # Auto-match by SKU if product found
                 if product:
-                    from app.models import ProductMatch
-
                     existing = (
                         db.query(ProductMatch)
                         .filter(
@@ -160,21 +181,31 @@ def import_competitor_file(
                             )
                         )
                 ok += 1
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 errors += 1
+                report["errors"].append({"row": row_no, "reason": str(exc)})
+
+        report["rows_ok"] = ok
+        report["rows_error"] = errors
+        report["rows_duplicate"] = duplicates
+        report["errors"] = report["errors"][:100]
+        report["duplicates"] = report["duplicates"][:100]
 
         job.rows_total = len(df)
         job.rows_ok = ok
         job.rows_error = errors
         job.status = "completed" if errors == 0 else "completed_with_errors"
         job.finished_at = datetime.utcnow()
-        job.message = f"Mapping: {mapping}"
+        job.message = f"OK {ok} · erreurs {errors} · doublons {duplicates}"
+        job.details = json.dumps(report, ensure_ascii=False)
         db.commit()
     except Exception as exc:  # noqa: BLE001
         job.status = "failed"
         job.message = str(exc)
         job.finished_at = datetime.utcnow()
+        report["errors"].append({"row": 0, "reason": str(exc)})
+        job.details = json.dumps(report, ensure_ascii=False)
         db.commit()
 
     db.refresh(job)
-    return job
+    return job, report

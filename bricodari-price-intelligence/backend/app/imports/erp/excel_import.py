@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -5,8 +6,8 @@ from typing import Any, Optional
 import pandas as pd
 from sqlalchemy.orm import Session
 
+from app.imports.preview import read_table, suggest_mapping
 from app.models import ErpPriceRecord, ImportJob, Product
-
 
 COLUMN_ALIASES = {
     "sku": ["sku", "ugs", "code", "code article", "référence", "reference", "ref"],
@@ -21,17 +22,6 @@ COLUMN_ALIASES = {
 }
 
 
-def _normalize_columns(df: pd.DataFrame) -> dict[str, str]:
-    mapping: dict[str, str] = {}
-    cols = {str(c).strip().lower(): c for c in df.columns}
-    for field, aliases in COLUMN_ALIASES.items():
-        for alias in aliases:
-            if alias in cols:
-                mapping[field] = cols[alias]
-                break
-    return mapping
-
-
 def _safe_float(value: Any) -> Optional[float]:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return None
@@ -44,7 +34,19 @@ def _safe_float(value: Any) -> Optional[float]:
         return None
 
 
-def import_erp_file(db: Session, file_path: Path, source_name: Optional[str] = None) -> ImportJob:
+def _cell(row: pd.Series, mapping: dict[str, str], field: str) -> Any:
+    col = mapping.get(field)
+    if not col:
+        return None
+    return row[col]
+
+
+def import_erp_file(
+    db: Session,
+    file_path: Path,
+    source_name: Optional[str] = None,
+    column_mapping: Optional[dict[str, str]] = None,
+) -> tuple[ImportJob, dict[str, Any]]:
     job = ImportJob(
         job_type="erp",
         source_name=source_name or file_path.name,
@@ -55,36 +57,70 @@ def import_erp_file(db: Session, file_path: Path, source_name: Optional[str] = N
     db.commit()
     db.refresh(job)
 
-    try:
-        if file_path.suffix.lower() in {".xlsx", ".xls"}:
-            df = pd.read_excel(file_path)
-        else:
-            df = pd.read_csv(file_path)
+    report: dict[str, Any] = {
+        "mapping": {},
+        "errors": [],
+        "duplicates": [],
+        "rows_ok": 0,
+        "rows_error": 0,
+        "rows_duplicate": 0,
+        "source_path": str(file_path),
+    }
 
-        mapping = _normalize_columns(df)
+    try:
+        df = read_table(file_path)
+        mapping = column_mapping or suggest_mapping(
+            [str(c) for c in df.columns], COLUMN_ALIASES
+        )
+        report["mapping"] = mapping
+
         if "purchase_price" not in mapping and "sku" not in mapping:
             raise ValueError(
-                "Impossible de détecter les colonnes SKU / prix. "
-                f"Colonnes trouvées: {list(df.columns)}"
+                f"Colonnes SKU / prix introuvables. Colonnes: {list(df.columns)}"
             )
 
+        seen_sku: dict[str, int] = {}
         ok = 0
         errors = 0
-        for _, row in df.iterrows():
+        duplicates = 0
+
+        for idx, row in df.iterrows():
+            row_no = int(idx) + 2
             try:
-                sku = str(row[mapping["sku"]]).strip() if "sku" in mapping else None
+                raw_sku = _cell(row, mapping, "sku")
+                sku = str(raw_sku).strip() if raw_sku is not None and not pd.isna(raw_sku) else None
                 if sku in {"", "nan", "None"}:
                     sku = None
+
+                designation_raw = _cell(row, mapping, "designation")
                 designation = (
-                    str(row[mapping["designation"]]).strip()
-                    if "designation" in mapping
+                    str(designation_raw).strip()
+                    if designation_raw is not None and not pd.isna(designation_raw)
                     else None
                 )
-                purchase_price = (
-                    _safe_float(row[mapping["purchase_price"]])
-                    if "purchase_price" in mapping
-                    else None
-                )
+                if designation in {"nan", "None"}:
+                    designation = None
+
+                purchase_price = _safe_float(_cell(row, mapping, "purchase_price"))
+                if purchase_price is None and not sku:
+                    errors += 1
+                    report["errors"].append(
+                        {"row": row_no, "reason": "SKU et prix manquants"}
+                    )
+                    continue
+
+                if sku:
+                    if sku in seen_sku:
+                        duplicates += 1
+                        report["duplicates"].append(
+                            {
+                                "row": row_no,
+                                "sku": sku,
+                                "first_row": seen_sku[sku],
+                            }
+                        )
+                    else:
+                        seen_sku[sku] = row_no
 
                 product_id = None
                 if sku:
@@ -92,49 +128,54 @@ def import_erp_file(db: Session, file_path: Path, source_name: Optional[str] = N
                     if product:
                         product_id = product.id
 
+                def _str_field(field: str) -> Optional[str]:
+                    val = _cell(row, mapping, field)
+                    if val is None or (isinstance(val, float) and pd.isna(val)):
+                        return None
+                    text = str(val).strip()
+                    return text if text and text not in {"nan", "None"} else None
+
                 record = ErpPriceRecord(
                     product_id=product_id,
                     sku=sku,
-                    designation=designation if designation not in {"nan", "None"} else None,
-                    brand=str(row[mapping["brand"]]).strip() if "brand" in mapping else None,
-                    manufacturer_ref=(
-                        str(row[mapping["manufacturer_ref"]]).strip()
-                        if "manufacturer_ref" in mapping
-                        else None
-                    ),
-                    ean=str(row[mapping["ean"]]).strip() if "ean" in mapping else None,
+                    designation=designation,
+                    brand=_str_field("brand"),
+                    manufacturer_ref=_str_field("manufacturer_ref"),
+                    ean=_str_field("ean"),
                     purchase_price=purchase_price,
-                    currency=(
-                        str(row[mapping["currency"]]).strip()
-                        if "currency" in mapping
-                        else "TND"
-                    ),
-                    unit=str(row[mapping["unit"]]).strip() if "unit" in mapping else None,
-                    supplier_name=(
-                        str(row[mapping["supplier_name"]]).strip()
-                        if "supplier_name" in mapping
-                        else None
-                    ),
+                    currency=_str_field("currency") or "TND",
+                    unit=_str_field("unit"),
+                    supplier_name=_str_field("supplier_name"),
                     source_file=file_path.name,
                     import_job_id=job.id,
                 )
                 db.add(record)
                 ok += 1
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 errors += 1
+                report["errors"].append({"row": row_no, "reason": str(exc)})
+
+        report["rows_ok"] = ok
+        report["rows_error"] = errors
+        report["rows_duplicate"] = duplicates
+        report["errors"] = report["errors"][:100]
+        report["duplicates"] = report["duplicates"][:100]
 
         job.rows_total = len(df)
         job.rows_ok = ok
         job.rows_error = errors
         job.status = "completed" if errors == 0 else "completed_with_errors"
         job.finished_at = datetime.utcnow()
-        job.message = f"Mapping colonnes: {mapping}"
+        job.message = f"OK {ok} · erreurs {errors} · doublons SKU {duplicates}"
+        job.details = json.dumps(report, ensure_ascii=False)
         db.commit()
     except Exception as exc:  # noqa: BLE001
         job.status = "failed"
         job.message = str(exc)
         job.finished_at = datetime.utcnow()
+        report["errors"].append({"row": 0, "reason": str(exc)})
+        job.details = json.dumps(report, ensure_ascii=False)
         db.commit()
 
     db.refresh(job)
-    return job
+    return job, report

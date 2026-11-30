@@ -11,6 +11,7 @@ from app.models.entities import (
     Supplier,
     SupplierDocument,
     SupplierOffer,
+    User,
 )
 
 __all__ = [
@@ -26,4 +27,5 @@ __all__ = [
     "ProductMatch",
     "PriceComparison",
     "ImportJob",
+    "User",
 ]

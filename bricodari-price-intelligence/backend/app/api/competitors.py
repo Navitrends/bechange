@@ -1,8 +1,12 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.deps import require_editor
 from app.models import Competitor
+from app.models.entities import User
 from app.schemas import CompetitorCreate, CompetitorOut
 
 router = APIRouter()
@@ -14,7 +18,11 @@ def list_competitors(db: Session = Depends(get_db)):
 
 
 @router.post("", response_model=CompetitorOut)
-def create_competitor(payload: CompetitorCreate, db: Session = Depends(get_db)):
+def create_competitor(
+    payload: CompetitorCreate,
+    _: Annotated[User, Depends(require_editor)],
+    db: Session = Depends(get_db),
+):
     existing = db.query(Competitor).filter(Competitor.name == payload.name).first()
     if existing:
         raise HTTPException(status_code=400, detail="Concurrent déjà existant")
@@ -26,7 +34,11 @@ def create_competitor(payload: CompetitorCreate, db: Session = Depends(get_db)):
 
 
 @router.delete("/{competitor_id}")
-def delete_competitor(competitor_id: int, db: Session = Depends(get_db)):
+def delete_competitor(
+    competitor_id: int,
+    _: Annotated[User, Depends(require_editor)],
+    db: Session = Depends(get_db),
+):
     competitor = db.query(Competitor).filter(Competitor.id == competitor_id).first()
     if not competitor:
         raise HTTPException(status_code=404, detail="Concurrent introuvable")

@@ -9,7 +9,6 @@ from app.core.database import get_db
 from app.models import (
     Competitor,
     ErpPriceRecord,
-    ImportJob,
     PriceComparison,
     Product,
 )
@@ -66,26 +65,6 @@ def dashboard(db: Session = Depends(get_db)):
         avg_gap_pct=round(float(avg_gap), 2) if avg_gap is not None else None,
         avg_margin_pct=round(float(avg_margin), 2) if avg_margin is not None else None,
     )
-
-
-@router.get("/jobs")
-def list_jobs(db: Session = Depends(get_db)):
-    rows = db.query(ImportJob).order_by(ImportJob.id.desc()).limit(30).all()
-    return [
-        {
-            "id": j.id,
-            "job_type": j.job_type,
-            "source_name": j.source_name,
-            "status": j.status,
-            "rows_total": j.rows_total,
-            "rows_ok": j.rows_ok,
-            "rows_error": j.rows_error,
-            "message": j.message,
-            "created_at": j.created_at,
-            "finished_at": j.finished_at,
-        }
-        for j in rows
-    ]
 
 
 @router.get("/erp-prices")

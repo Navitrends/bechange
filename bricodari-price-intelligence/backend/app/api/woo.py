@@ -1,9 +1,11 @@
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from app.core.deps import require_editor
 from app.core.scheduler import get_sync_state, start_sync_async, update_schedule
+from app.models.entities import User
 from app.woo_commerce.client import WooCommerceClient
 
 router = APIRouter()
@@ -30,6 +32,7 @@ def sync_status():
 
 @router.post("/sync")
 def sync_woocommerce(
+    _: Annotated[User, Depends(require_editor)],
     max_products: Optional[int] = Query(
         None, description="Limiter le nombre de produits (tests)"
     ),
@@ -42,5 +45,8 @@ def sync_woocommerce(
 
 
 @router.put("/sync/schedule")
-def set_sync_schedule(payload: ScheduleUpdate):
+def set_sync_schedule(
+    payload: ScheduleUpdate,
+    _: Annotated[User, Depends(require_editor)],
+):
     return update_schedule(payload.enabled, payload.interval_hours)
